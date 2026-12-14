@@ -17,6 +17,9 @@ const allowedOrigins = [
     "https://collaborative-whiteboard-zeta-nine.vercel.app",
     /^https:\/\/collaborative-whiteboard-[a-z0-9-]+\.vercel\.app$/,
 ];
+if (process.env.NODE_ENV !== "production") {
+    allowedOrigins.push(/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/);
+}
 if (process.env.FRONTEND_ORIGIN) allowedOrigins.push(process.env.FRONTEND_ORIGIN);
 
 const app = express();
@@ -490,7 +493,7 @@ io.on("connection", (socket) => {
     );
 });
 
-const PORT = process.env.PORT || 3001;
+const PORT = process.env.PORT || 4101;
 
 server.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on port ${PORT}`);

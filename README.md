@@ -139,7 +139,7 @@ Fill in `.env`:
 
 ```
 MONGODB_URI=mongodb+srv://<user>:<password>@cluster0.xxxxx.mongodb.net/whiteboard?retryWrites=true&w=majority
-PORT=3001
+PORT=4101
 ```
 
 > **Note:** If your MongoDB password contains special characters (`@`, `#`, `!`, etc.), URL-encode them. Example: `p@ss!` → `p%40ss%21`
@@ -149,7 +149,7 @@ npm install
 node server.mjs
 ```
 
-Backend runs on `http://localhost:3001`.
+Backend runs on `http://localhost:4101`.
 
 ### 3. Frontend setup
 
@@ -162,7 +162,7 @@ cp .env.local.example .env.local
 Fill in `.env.local`:
 
 ```
-NEXT_PUBLIC_BACKEND_URL=http://localhost:3001
+NEXT_PUBLIC_BACKEND_URL=http://localhost:4101
 ```
 
 ```bash
@@ -197,7 +197,7 @@ Navigate to `http://localhost:3000` — it will redirect you to a unique room. O
 3. Add environment variables:
    ```
    MONGODB_URI=your-mongodb-atlas-uri
-   PORT=3001
+   PORT=4101
    ```
 4. Railway injects `PORT` automatically — ensure `server.mjs` binds to `0.0.0.0`:
    ```js
