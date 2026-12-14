@@ -38,6 +38,7 @@ export default function Canvas({
     onlineUsersChange,
     stageRef,
 }: CanvasProps) {
+    const [ready, setReady] = useState(false);
     const [strokes, setStrokes] = useState<Stroke[]>([]);
     const [currentStroke, setCurrentStroke] = useState<Stroke | null>(null);
     const [isDrawing, setIsDrawing] = useState(false);
@@ -48,11 +49,10 @@ export default function Canvas({
     const [cursors, setCursors] = useState<Record<string, { x: number; y: number }>>({});
     const [size, setSize] = useState({ width: 0, height: 0 });
 
-    const socketBound = useRef(false);
     const startPointRef = useRef<{ x: number; y: number } | null>(null);
 
     // Stable userId: never re-derived mid-session
-    const userId = useRef(getUserId()).current;
+    const [userId] = useState(getUserId);
 
     // =========================
     // CANVAS SIZE — excludes chrome height precisely
@@ -73,15 +73,16 @@ export default function Canvas({
     // SOCKET EVENTS — bound once per roomId
     // =========================
     useEffect(() => {
-        // autoConnect is false in socket.ts so we connect explicitly here,
-        // after the component mounts in the browser (SSR-safe).
-        if (!socket.connected) {
-            socket.connect();
-        }
-        socket.emit("join-room", roomId);
-
-        if (socketBound.current) return;
-        socketBound.current = true;
+        const joinRoom = () => socket.emit("join-room", roomId);
+        const disconnected = () => {
+            setReady(false);
+            setCurrentStroke(null);
+            setIsDrawing(false);
+            setSelectionBox(null);
+            isSelectingRef.current = false;
+            onlineUsersChange?.(0);
+            setCursors({});
+        };
 
         const handleDraw = (stroke: Stroke) => {
             setStrokes((prev) => {
@@ -90,7 +91,10 @@ export default function Canvas({
             });
         };
 
-        const handleHistory = (history: Stroke[]) => setStrokes(history);
+        const handleHistory = (history: Stroke[]) => {
+            setStrokes(history);
+            setReady(true);
+        };
 
         const handleOnlineUsers = (count: number) => {
             onlineUsersChange?.(count);
@@ -132,6 +136,12 @@ export default function Canvas({
         const handleUndo = (history: Stroke[]) => setStrokes(history);
         const handleRedo = (history: Stroke[]) => setStrokes(history);
 
+        const removeCursor = (id: string) => setCursors(previous => {
+            const next = { ...previous };
+            delete next[id];
+            return next;
+        });
+        socket.on("cursor-left", removeCursor);
         socket.on("draw", handleDraw);
         socket.on("board-history", handleHistory);
         socket.on("online-users", handleOnlineUsers);
@@ -141,7 +151,15 @@ export default function Canvas({
         socket.on("undo-history", handleUndo);
         socket.on("redo-history", handleRedo);
 
+        socket.on("connect", joinRoom);
+        socket.on("disconnect", disconnected);
+        if (socket.connected) joinRoom();
+        else socket.connect();
+
         return () => {
+            socket.off("connect", joinRoom);
+            socket.off("disconnect", disconnected);
+            socket.off("cursor-left", removeCursor);
             socket.off("draw", handleDraw);
             socket.off("board-history", handleHistory);
             socket.off("online-users", handleOnlineUsers);
@@ -150,7 +168,6 @@ export default function Canvas({
             socket.off("stroke-deleted", handleStrokeDeleted);
             socket.off("undo-history", handleUndo);
             socket.off("redo-history", handleRedo);
-            socketBound.current = false;
             socket.disconnect();
         };
     }, [roomId, userId, onlineUsersChange]);
@@ -162,25 +179,26 @@ export default function Canvas({
         const handleKeyDown = (e: KeyboardEvent) => {
             const ctrl = e.ctrlKey || e.metaKey;
             const key = e.key.toLowerCase();
-            if (!ctrl) return;
-            if (key === "z") {
+            if (!ctrl || !ready) return;
+            if (key === "z" && !e.shiftKey) {
                 e.preventDefault();
                 socket.emit("undo-stroke", { roomId, userId });
             }
-            if (key === "y") {
+            if (key === "y" || (key === "z" && e.shiftKey)) {
                 e.preventDefault();
                 socket.emit("redo-stroke", { roomId, userId });
             }
         };
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [roomId, userId]);
+    }, [roomId, userId, ready]);
 
     // =========================
     // KEYBOARD: DELETE SELECTED
     // =========================
     useEffect(() => {
         const handleDelete = (e: KeyboardEvent) => {
+            if (!ready) return;
             if (e.key !== "Delete" || selectedStrokeIds.length === 0) return;
             selectedStrokeIds.forEach((strokeId) => {
                 socket.emit("delete-stroke", { roomId, strokeId, userId });
@@ -189,7 +207,7 @@ export default function Canvas({
         };
         window.addEventListener("keydown", handleDelete);
         return () => window.removeEventListener("keydown", handleDelete);
-    }, [selectedStrokeIds, roomId, userId]);
+    }, [selectedStrokeIds, roomId, userId, ready]);
 
     // =========================
     // CURSOR BROADCAST — throttled to 30ms
@@ -200,7 +218,7 @@ export default function Canvas({
             const now = Date.now();
             if (now - lastSent < 30) return;
             lastSent = now;
-            socket.emit("cursor-move", { roomId, userId, x: e.clientX, y: e.clientY });
+            socket.volatile.emit("cursor-move", { roomId, userId, x: e.clientX, y: e.clientY });
         };
         window.addEventListener("mousemove", handleMouseMove);
         return () => window.removeEventListener("mousemove", handleMouseMove);
@@ -481,8 +499,14 @@ export default function Canvas({
                 background: "#f8fafc",
             }}
         >
+            {!ready && (
+                <div role="status" style={{ position: "absolute", inset: 0, zIndex: 1,
+                    display: "grid", placeItems: "center", color: "#334155", background: "#f8fafccc" }}>
+                    Connecting to the board...
+                </div>
+            )}
             {/* Empty state */}
-            {strokes.length === 0 && !currentStroke && (
+            {ready && strokes.length === 0 && !currentStroke && (
                 <div
                     style={{
                         position: "absolute",
@@ -561,10 +585,10 @@ export default function Canvas({
                 ref={stageRef}
                 width={size.width}
                 height={size.height}
-                onMouseDown={handleMouseDown}
-                onMouseMove={handleMouseMove}
-                onMouseUp={finishStroke}
-                onClick={(e) => {
+                onPointerDown={handleMouseDown}
+                onPointerMove={handleMouseMove}
+                onPointerUp={finishStroke}
+                onPointerClick={(e) => {
                     // Deselect when clicking stage background — but not the
                     // trailing click that immediately follows a drag-select
                     if (justBoxSelectedRef.current) {
@@ -597,7 +621,7 @@ export default function Canvas({
                                     strokeWidth={selectionStrokeWidth(stroke)}
                                     dash={selectionDash(stroke)}
                                     fill="transparent"
-                                    onClick={() => handleShapeClick(stroke.id)}
+                                    onPointerClick={() => handleShapeClick(stroke.id)}
                                     draggable={isDraggable(stroke.id)}
                                     onDragMove={(e) => {
                                         // New absolute offset for the dragged rect, converted to a
@@ -638,7 +662,7 @@ export default function Canvas({
                                     strokeWidth={selectionStrokeWidth(stroke)}
                                     dash={selectionDash(stroke)}
                                     fill="transparent"
-                                    onClick={() => handleShapeClick(stroke.id)}
+                                    onPointerClick={() => handleShapeClick(stroke.id)}
                                     draggable={isDraggable(stroke.id)}
                                     onDragMove={(e) => {
                                         const newX = e.target.x() - cx;
@@ -671,7 +695,7 @@ export default function Canvas({
                                 fill="transparent"
                                 x={stroke.x ?? 0}
                                 y={stroke.y ?? 0}
-                                onClick={() => handleShapeClick(stroke.id)}
+                                onPointerClick={() => handleShapeClick(stroke.id)}
                                 draggable={isDraggable(stroke.id)}
                                 onDragMove={(e) => {
                                     const newX = e.target.x();

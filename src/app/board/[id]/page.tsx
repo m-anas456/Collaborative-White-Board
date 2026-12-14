@@ -13,6 +13,7 @@ export default function BoardPage() {
     const { id: roomId } = useParams<{ id: string }>();
 
     const [selectedTool, setSelectedTool] = useState<Tool>("pen");
+    const [onlineUsers, setOnlineUsers] = useState(0);
     const [color, setColor] = useState("#000000");
     const [strokeWidth, setStrokeWidth] = useState(3);
 
@@ -30,7 +31,13 @@ export default function BoardPage() {
 
     const exportJPG = useCallback(() => {
         if (!stageRef.current) return;
-        const uri = stageRef.current.toDataURL({ mimeType: "image/jpeg", quality: 1, pixelRatio: 2 });
+        const canvas = stageRef.current.toCanvas({ pixelRatio: 2 });
+        const context = canvas.getContext("2d");
+        if (!context) return;
+        context.globalCompositeOperation = "destination-over";
+        context.fillStyle = "#f8fafc";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        const uri = canvas.toDataURL("image/jpeg", 1);
         const link = document.createElement("a");
         link.download = `whiteboard-${Date.now()}.jpg`;
         link.href = uri;
@@ -39,7 +46,7 @@ export default function BoardPage() {
 
     return (
         <>
-            <Navbar roomId={roomId} />
+            <Navbar roomId={roomId} onlineUsers={onlineUsers} />
 
             <Toolbar
                 roomId={roomId}
@@ -54,6 +61,8 @@ export default function BoardPage() {
             />
 
             <Canvas
+                key={roomId}
+                onlineUsersChange={setOnlineUsers}
                 roomId={roomId}
                 selectedTool={selectedTool}
                 color={color}

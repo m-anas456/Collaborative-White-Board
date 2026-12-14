@@ -11,15 +11,19 @@ dotenv.config();
 
 await connectDB();
 
+const allowedOrigins = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "https://collaborative-whiteboard-zeta-nine.vercel.app",
+    /^https:\/\/collaborative-whiteboard-[a-z0-9-]+\.vercel\.app$/,
+];
+if (process.env.FRONTEND_ORIGIN) allowedOrigins.push(process.env.FRONTEND_ORIGIN);
+
 const app = express();
 
 app.use(
     cors({
-        origin: [
-            "http://localhost:3000",
-            "https://collaborative-whiteboard-zeta-nine.vercel.app",
-            /https:\/\/collaborative-whiteboard-.*\.vercel\.app$/,
-        ],
+        origin: allowedOrigins,
         credentials: true,
     })
 );
@@ -28,11 +32,7 @@ const server = http.createServer(app);
 
 const io = new Server(server, {
     cors: {
-        origin: [
-            "http://localhost:3000",
-            "https://collaborative-whiteboard-zeta-nine.vercel.app",
-            /https:\/\/collaborative-whiteboard-.*\.vercel\.app$/,
-        ],
+        origin: allowedOrigins,
         methods: ["GET", "POST"],
         credentials: true,
     },
@@ -124,6 +124,26 @@ function broadcastUsers(roomId) {
 // SOCKETS
 // =====================================
 
+// Serialize each room's history reads and writes so peers observe the same order.
+const pendingByRoom = new Map();
+
+function onBoardEvent(socket, name, handle) {
+    socket.on(name, (payload) => {
+        const roomId = name === "join-room" ? payload : payload?.roomId;
+        if (typeof roomId !== "string" || !roomId || roomId.length > 256) return;
+        const previous = pendingByRoom.get(roomId) ?? Promise.resolve();
+        const next = previous.then(async () => {
+            if (name === "join-room" && !socket.connected) return;
+            if (name !== "join-room" && socket.data.roomId !== roomId) return;
+            await handle(payload);
+        }).catch(error => console.error(name, error));
+        pendingByRoom.set(roomId, next);
+        next.finally(() => {
+            if (pendingByRoom.get(roomId) === next) pendingByRoom.delete(roomId);
+        });
+    });
+}
+
 io.on("connection", (socket) => {
     console.log(
         "User connected:",
@@ -134,27 +154,24 @@ io.on("connection", (socket) => {
     // JOIN ROOM
     // =========================
 
-    socket.on(
+    onBoardEvent(socket,
         "join-room",
         async (roomId) => {
             try {
+                if (socket.data.roomId && socket.data.roomId !== roomId) {
+                    const previous = socket.data.roomId;
+                    socket.leave(previous);
+                    broadcastUsers(previous);
+                }
                 socket.join(roomId);
 
                 socket.data.roomId =
                     roomId;
 
-                let board =
-                    await Board.findOne({
-                        roomId,
-                    });
-
-                if (!board) {
-                    board =
-                        await Board.create({
-                            roomId,
-                            eventLog: [],
-                        });
-                }
+                const board = await Board.findOneAndUpdate(
+                    { roomId }, { $setOnInsert: { roomId, eventLog: [] } },
+                    { upsert: true, returnDocument: "after" }
+                );
 
                 const currentBoard =
                     replay(
@@ -184,9 +201,14 @@ io.on("connection", (socket) => {
     // DRAW
     // =========================
 
-    socket.on(
+    onBoardEvent(socket,
         "draw",
         async ({ roomId, stroke }) => {
+            if (!stroke || typeof stroke.id !== "string" || typeof stroke.userId !== "string" ||
+                !["pen", "rectangle", "circle"].includes(stroke.tool) ||
+                !Array.isArray(stroke.points) || !stroke.points.every(Number.isFinite) ||
+                stroke.points.length < 2 || stroke.points.length % 2 ||
+                (stroke.tool !== "pen" && stroke.points.length !== 4)) return;
             try {
                 await Board.findOneAndUpdate(
                     { roomId },
@@ -222,7 +244,7 @@ io.on("connection", (socket) => {
     // MOVE STROKE
     // =========================
 
-    socket.on(
+    onBoardEvent(socket,
         "move-stroke",
         async ({
             roomId,
@@ -270,25 +292,19 @@ io.on("connection", (socket) => {
     // MOVE GROUP
     // =========================
 
-    socket.on("move-group", async ({ roomId, strokeIds, dx, dy }) => {
+    onBoardEvent(socket, "move-group", async ({ roomId, strokeIds, dx, dy }) => {
         try {
             const board = await Board.findOne({ roomId });
             if (!board) return;
 
-            for (const event of board.eventLog) {
-                if (event.type === "draw" && strokeIds.includes(event.stroke?.id)) {
-                    event.stroke.x = (event.stroke.x ?? 0) + dx;
-                    event.stroke.y = (event.stroke.y ?? 0) + dy;
-                }
-            }
-
+            const strokes = replay(board.eventLog).filter(stroke => strokeIds.includes(stroke.id));
+            const moves = strokes.map(stroke => ({
+                type: "move", strokeId: stroke.id, userId: stroke.userId,
+                x: (stroke.x ?? 0) + dx, y: (stroke.y ?? 0) + dy,
+            }));
+            board.eventLog.push(...moves);
             await board.save();
-
-            socket.to(roomId).emit("group-moved", {
-                strokeIds,
-                dx,
-                dy,
-            });
+            for (const move of moves) socket.to(roomId).emit("stroke-moved", move);
         } catch (err) {
             console.error("GROUP MOVE ERROR:", err);
         }
@@ -298,7 +314,7 @@ io.on("connection", (socket) => {
     // UNDO
     // =========================
 
-    socket.on(
+    onBoardEvent(socket,
         "undo-stroke",
         async ({
             roomId,
@@ -312,40 +328,9 @@ io.on("connection", (socket) => {
 
                 if (!board) return;
 
-                let drawEvent =
-                    null;
-
-                for (
-                    let i =
-                        board.eventLog
-                            .length - 1;
-                    i >= 0;
-                    i--
-                ) {
-                    const event =
-                        board.eventLog[i];
-
-                    if (
-                        event.type ===
-                        "draw" &&
-                        event.userId ===
-                        userId
-                    ) {
-                        drawEvent =
-                            event;
-                        break;
-                    }
-                }
-
-                if (!drawEvent)
-                    return;
-
-                board.eventLog.push({
-                    type: "undo",
-                    strokeId:
-                        drawEvent.stroke.id,
-                    userId,
-                });
+                const stroke = replay(board.eventLog).findLast(s => s.userId === userId);
+                if (!stroke) return;
+                board.eventLog.push({ type: "undo", strokeId: stroke.id, stroke, userId });
 
                 await board.save();
 
@@ -368,7 +353,7 @@ io.on("connection", (socket) => {
     // REDO
     // =========================
 
-    socket.on(
+    onBoardEvent(socket,
         "redo-stroke",
         async ({
             roomId,
@@ -382,53 +367,18 @@ io.on("connection", (socket) => {
 
                 if (!board) return;
 
-                let undoEvent =
-                    null;
-
-                for (
-                    let i =
-                        board.eventLog
-                            .length - 1;
-                    i >= 0;
-                    i--
-                ) {
-                    const event =
-                        board.eventLog[i];
-
-                    if (
-                        event.type ===
-                        "undo" &&
-                        event.userId ===
-                        userId
-                    ) {
-                        undoEvent =
-                            event;
-                        break;
-                    }
+                const undone = new Map();
+                for (const event of board.eventLog) {
+                    if (event.userId === userId && event.type === "draw") undone.clear();
+                    if (event.userId === userId && event.type === "undo") undone.set(event.strokeId, event);
+                    if (event.type === "redo") undone.delete(event.stroke.id);
+                    if (event.type === "delete") undone.delete(event.strokeId);
                 }
-
-                if (!undoEvent)
-                    return;
-
-                const drawEvent =
-                    board.eventLog.find(
-                        (event) =>
-                            event.type ===
-                            "draw" &&
-                            event.stroke
-                                ?.id ===
-                            undoEvent.strokeId
-                    );
-
-                if (!drawEvent)
-                    return;
-
-                board.eventLog.push({
-                    type: "redo",
-                    stroke:
-                        drawEvent.stroke,
-                    userId,
-                });
+                const last = Array.from(undone.values()).at(-1);
+                if (!last) return;
+                const stroke = last.stroke ?? board.eventLog.find(e => e.stroke?.id === last.strokeId)?.stroke;
+                if (!stroke) return;
+                board.eventLog.push({ type: "redo", stroke, userId });
 
                 await board.save();
 
@@ -451,7 +401,7 @@ io.on("connection", (socket) => {
     // DELETE
     // =========================
 
-    socket.on(
+    onBoardEvent(socket,
         "delete-stroke",
         async ({
             roomId,
@@ -501,10 +451,11 @@ io.on("connection", (socket) => {
             y,
             userId,
         }) => {
+            if (socket.data.roomId !== roomId || typeof userId !== "string") return;
             socket.to(roomId).emit(
                 "cursor-update",
                 {
-                    userId,
+                    userId: socket.id,
                     x,
                     y,
                 }
@@ -523,6 +474,7 @@ io.on("connection", (socket) => {
                 socket.data.roomId;
 
             if (!roomId) return;
+            socket.to(roomId).emit("cursor-left", socket.id);
 
             setTimeout(() => {
                 broadcastUsers(

@@ -118,7 +118,7 @@ collaborative-whiteboard/
 ## Running Locally
 
 ### Prerequisites
-- Node.js 18+
+- Node.js 22 LTS (22.13 or later)
 - A MongoDB Atlas cluster (or local MongoDB)
 
 ### 1. Clone the repo
@@ -138,7 +138,7 @@ cp .env.example .env
 Fill in `.env`:
 
 ```
-MONGO_URI=mongodb+srv://<user>:<password>@cluster0.xxxxx.mongodb.net/whiteboard?retryWrites=true&w=majority
+MONGODB_URI=mongodb+srv://<user>:<password>@cluster0.xxxxx.mongodb.net/whiteboard?retryWrites=true&w=majority
 PORT=3001
 ```
 
@@ -196,7 +196,7 @@ Navigate to `http://localhost:3000` — it will redirect you to a unique room. O
 2. Set the root directory to `backend/`
 3. Add environment variables:
    ```
-   MONGO_URI=your-mongodb-atlas-uri
+   MONGODB_URI=your-mongodb-atlas-uri
    PORT=3001
    ```
 4. Railway injects `PORT` automatically — ensure `server.mjs` binds to `0.0.0.0`:
@@ -210,7 +210,7 @@ Navigate to `http://localhost:3000` — it will redirect you to a unique room. O
 1. Create a free cluster at [cloud.mongodb.com](https://cloud.mongodb.com)
 2. Under **Database Access** — create a user with read/write permissions
 3. Under **Network Access** — add `0.0.0.0/0` to allow connections from Railway and local
-4. Copy the connection string into your `MONGO_URI` environment variable
+4. Copy the connection string into your `MONGODB_URI` environment variable
 
 ---
 
